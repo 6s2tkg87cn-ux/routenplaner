@@ -15,6 +15,7 @@ import { listOffline, planDownload, runDownload, removeDownload } from './offlin
 import { searchRoutes, searchRoutesQuick, loadRouteTrack, sliceTrack, previewRoute, cachedPreview, hasPreview, previewCovers, fetchRouteLengths, prefetchPreviews, byImportance, buildRouteTour, suggestRouteLoops, routeLabel } from './routes.js';
 import { fetchForecast, samplePoints, analyze, windProfile, penalty, bestStart, at as weatherAt, codeText, compass, WeatherError } from './weather.js';
 import { powerForSpeed, speedForPower, BIKE_WEIGHT } from './power.js';
+import { initHelp, openIntro } from './help.js';
 
 const $ = (id) => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => {
@@ -232,6 +233,7 @@ function initUndo() {
   document.addEventListener('keydown', (ev) => {
     if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.key.toLowerCase() !== 'z' && ev.key.toLowerCase() !== 'y') return;
     const t = ev.target;
+    if (document.querySelector('dialog[open]')) return;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return; // dort gilt das Rückgängig des Textfelds
     ev.preventDefault();
     if (ev.key.toLowerCase() === 'y' || ev.shiftKey) redo(); else undo();
@@ -2952,6 +2954,11 @@ async function init() {
     navigator.permissions.query({ name: 'geolocation' }).then((r) => { if (r.state === 'granted') startWatch(false); }).catch(() => {});
   }
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { toggleLayerMenu(false); closeMenu(); } });
+  // Einführung beim ersten Öffnen; danach über „?“ oben
+  initHelp(() => { try { localStorage.setItem('rueckenwind.intro', '1'); } catch (e) { /* ohne Speicher eben jedes Mal */ } });
+  let introSeen = true;
+  try { introSeen = !!localStorage.getItem('rueckenwind.intro'); } catch (e) { /* Speicher gesperrt: nicht aufdrängen */ }
+  if (!introSeen) openIntro();
 
   if (await readTourLink()) { /* Tour aus dem Link wird geladen */ }
   else if (state.waypoints.filter((w) => w.lat != null).length >= 2 && online()) calcRoute();
