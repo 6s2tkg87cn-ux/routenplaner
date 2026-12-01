@@ -1,4 +1,4 @@
-// Stopps an der Strecke (Trinkwasser, Café, Einkehr, Supermarkt, Radladen) aus OpenStreetMap über Overpass.
+// Stopps an der Strecke (Trinkwasser, Café, Einkehr, Supermarkt, Radladen, Haltestellen …) aus OpenStreetMap über Overpass.
 import { pointAt, nearestIndex } from './routing.js';
 
 
@@ -12,6 +12,7 @@ export const POI_CATS = {
   parken: { label: 'Parkplatz kostenlos', icon: '🅿️', filters: ['[amenity=parking][fee=no]', '[amenity=parking][!fee][access!~"^(private|customers|no|permit|delivery)$"]'] },
   sehens: { label: 'Sehenswertes', icon: '⭐', filters: ['[tourism~"^(viewpoint|attraction)$"]', '[historic~"^(castle|ruins|monument|archaeological_site)$"]', '[natural=peak][name]', '[waterway=waterfall]', '[natural=cave_entrance]'] },
   bahn: { label: 'Bahnhof', icon: '🚆', filters: ['[railway~"^(station|halt)$"]'] },
+  bus: { label: 'Bus und Straßenbahn', icon: '🚌', filters: ['[highway=bus_stop]', '[railway=tram_stop]'] },
   rad: { label: 'Radladen', icon: '🔧', filters: ['[shop=bicycle]', '[amenity=bicycle_repair_station]'] },
 };
 
@@ -28,12 +29,21 @@ function categoriesOf(t) {
   if (t.tourism === 'viewpoint' || t.tourism === 'attraction' || /^(castle|ruins|monument|archaeological_site)$/.test(t.historic || '') ||
     (t.natural === 'peak' && t.name) || t.waterway === 'waterfall' || t.natural === 'cave_entrance') out.push('sehens');
   if (t.railway === 'station' || t.railway === 'halt') out.push('bahn');
+  if (t.highway === 'bus_stop' || t.railway === 'tram_stop') out.push('bus');
   // Parkplätze: ausdrücklich kostenlos oder ohne Angabe zur Gebühr; private und Kundenparkplätze nicht
   if (t.amenity === 'parking' && (!t.fee || t.fee === 'no') && !/^(private|customers|no|permit|delivery)$/.test(t.access || '')) out.push('parken');
   return out;
 }
 // Gliederung der Auswahl in der App
-export const POI_GROUPS = [['Verpflegung', ['wasser', 'cafe', 'essen', 'laden']], ['Übernachten und Anreise', ['schlafen', 'camping', 'parken', 'bahn']], ['Unterwegs', ['sehens', 'rad']]];
+export const POI_GROUPS = [['Verpflegung', ['wasser', 'cafe', 'essen', 'laden']], ['Übernachten und Parken', ['schlafen', 'camping', 'parken']],
+  ['Haltestellen', ['bahn', 'bus']], ['Unterwegs', ['sehens', 'rad']]];
+
+// Bus- und Straßenbahnhalt: Art und Linien, soweit eingetragen
+function stopKind(t) {
+  const kind = t.railway === 'tram_stop' ? (t.highway === 'bus_stop' ? 'Bus- und Straßenbahnhalt' : 'Straßenbahnhalt') : 'Bushaltestelle';
+  const lines = String(t.route_ref || '').split(/[;,]/).map((x) => x.trim()).filter(Boolean);
+  return lines.length ? `${kind}, Linie${lines.length > 1 ? 'n' : ''} ${lines.slice(0, 8).join(', ')}` : kind;
+}
 function sightKind(t) {
   if (t.natural === 'peak') return 'Gipfel' + (t.ele ? ', ' + Math.round(parseFloat(t.ele)) + ' m' : '');
   if (t.tourism === 'viewpoint') return 'Aussichtspunkt';
@@ -146,11 +156,15 @@ export async function fetchPois(route, cats, signal, radius = 300) {
   const missing = cats.filter((c) => !store.cats[c]);
   if (missing.length) {
     const bb = boxes(route, store.radius);
-    const parts = missing.flatMap((c) => POI_CATS[c].filters.flatMap((f) => bb.map((b) => 'nw' + f + b + ';')));
-    const json = await overpass('[out:json][timeout:20];(' + parts.join('') + ');out center tags 1500;', signal);
+    const query = (cs, limit) => overpass('[out:json][timeout:20];(' + cs.flatMap((c) => POI_CATS[c].filters.flatMap((f) => bb.map((b) => 'nw' + f + b + ';'))).join('')
+      + `);out center tags ${limit};`, signal);
+    // Haltestellen gibt es sehr viele: eigene Abfrage danach, damit sie die anderen Stopps nicht verdrängen
+    const rest = missing.filter((c) => c !== 'bus'), elements = [];
+    if (rest.length) elements.push(...((await query(rest, 1500)).elements || []));
+    if (missing.includes('bus')) elements.push(...((await query(['bus'], 4000)).elements || []));
     const found = Object.fromEntries(missing.map((c) => [c, []]));
     const seen = new Set();
-    for (const e of json.elements || []) {
+    for (const e of elements) {
       const lat = e.lat != null ? e.lat : e.center && e.center.lat, lon = e.lon != null ? e.lon : e.center && e.center.lon;
       const t = e.tags || {}, mine = categoriesOf(t).filter((c) => found[c]);
       if (lat == null || !mine.length) continue;
@@ -163,11 +177,19 @@ export async function fetchPois(route, cats, signal, radius = 300) {
         seen.add(key);
         const parking = cat === 'parken';
         const kind = parking ? (t.fee === 'no' ? 'Kostenloser Parkplatz' : 'Parkplatz, Gebühr nicht angegeben')
-          : cat === 'sehens' ? sightKind(t) : cat === 'bahn' ? (t.railway === 'halt' ? 'Haltepunkt' : 'Bahnhof') : KIND[t.tourism] || '';
+          : cat === 'sehens' ? sightKind(t) : cat === 'bahn' ? (t.railway === 'halt' ? 'Haltepunkt' : 'Bahnhof') : cat === 'bus' ? stopKind(t) : KIND[t.tourism] || '';
         found[cat].push({ lat, lon, cat, name: t.name || (parking ? 'Parkplatz' : kind || POI_CATS[cat].label), kind,
           unsure: parking && t.fee !== 'no', hours: t.opening_hours || '', d: route.cum[i], off,
           web: safeUrl(t.website || t['contact:website'] || t.url), phone: t.phone || t['contact:phone'] || '' });
       }
+    }
+    // Eine Haltestelle hat meist je Richtung einen Halt: gleichnamige Halte in der Nähe nur einmal, den näheren
+    if (found.bus) {
+      const keep = [];
+      for (const q of found.bus.sort((a, b) => a.off - b.off)) {
+        if (!keep.some((k) => k.name === q.name && Math.abs(k.lat - q.lat) < 0.0025 && Math.abs(k.lon - q.lon) < 0.0035)) keep.push(q);
+      }
+      found.bus = keep;
     }
     Object.assign(store.cats, found);
   }
